@@ -66,8 +66,7 @@ address bar does not supply this custom header, so use the terminal commands.
 ## Scope
 
 This is a local learning stage. JWT authentication,
-timeouts, circuit breakers, metrics, and the dashboard come in later
-stages. The sample APIs bind to loopback only. This proxy is not ready for public
+the final measurement experiments remain. The sample APIs bind to loopback only. This proxy is not ready for public
 deployment; production header handling and resource limits are still required.
 Demo keys are public examples, not production secrets. Deployment requires secret
 configuration and HTTPS. Direct backend access currently bypasses gateway checks;
@@ -140,4 +139,77 @@ Do not enable it on mutable APIs until invalidation is implemented. Cache state
 resets on restart and is separate in each gateway process. No stale responses are
 served after expiry. The automated tests use a controlled cache clock to check
 expiry without waiting, and count actual backend calls to verify cache behavior.
+
+## Stage 5: timeouts and circuit breakers
+
+Each backend origin has its own breaker (routes sharing that origin share its
+state). Three consecutive connection errors, timeouts, interrupted responses, or
+completed 5xx responses open the circuit for 10 seconds. Non-5xx responses reset
+the consecutive failure count. After cooldown, the next request is the single
+half-open trial; other requests fail fast while it runs. Success closes the
+circuit; failure starts another cooldown. Client disconnects cancel the call
+without counting as backend failure. Older in-flight results cannot close a
+newly opened circuit.
+
+The total upstream deadline is 2 seconds, including reading the response body.
+Timeout before headers returns 504, connection failure before headers returns
+502, and a blocked circuit returns 503 with Retry-After seconds. If streaming
+already started, the gateway closes the response instead of changing its status.
+There are no automatic retries. Authentication, rate limiting, and valid cache
+hits run before circuit checks. Circuit state is local and resets on restart.
+
+Restart the servers. The products sample enables local-only fault demonstrations:
+
+```powershell
+# Slow backend: expect 504 after about two seconds.
+curl.exe -i -H "x-api-key: student-key-a" "http://127.0.0.1:3000/products?demo=slow"
+```
+
+Restart again for a fresh breaker and rate allowance, then simulate an outage:
+
+```powershell
+1..4 | ForEach-Object {
+  curl.exe -s -o NUL -w "%{http_code}\n" -H "x-api-key: student-key-a" "http://127.0.0.1:3000/products?demo=fail"
+}
+# Expect 500, 500, 500, 503. A separate service still works:
+curl.exe -i -H "x-api-key: student-key-b" http://127.0.0.1:3000/orders
+Start-Sleep -Seconds 11
+# Bypass cache so this request actually probes the recovered backend:
+curl.exe -i -H "x-api-key: student-key-a" -H "Cache-Control: no-cache" http://127.0.0.1:3000/products
+```
+
+The final call should return 200 and close the circuit. To test a failed trial,
+call the `?demo=fail` URL instead after cooldown; it returns 500 and reopens the
+circuit. Fault controls are enabled only on the loopback sample Products API;
+never enable them on a public backend. Configure timeoutMs, threshold, and
+cooldownMs through the fifth createGateway argument when needed. Unit tests use
+a controlled clock for precise breaker transitions; integration tests exercise
+real HTTP outages, timeouts, recovery, and independent backend origins.
+
+## Stage 6: monitoring dashboard
+
+Restart `node src/start.js`, then open http://127.0.0.1:3001 in your browser.
+The dashboard refreshes every two seconds; Refresh now requests an immediate update.
+Continue sending API requests to port 3000. The monitor is a separate loopback-only
+server, so its polls do not consume API rate limits or inflate traffic counters.
+
+The page shows requests, 401/429 blocks, cache hits/misses, average response time,
+upstream calls/failures/timeouts, aborted client responses, and circuit state per
+backend origin. Request counts include in-flight requests; latency averages cover
+completed or aborted client responses since startup. Cache misses count eligible
+lookups, even if a circuit subsequently blocks the call. Upstream failures count
+actual failed calls, excluding circuit rejections and client cancellations.
+
+The last backend outcome is based on observed calls, not active health probes.
+CLOSED is not proof that a service is currently reachable. After cooldown, the
+dashboard shows HALF-OPEN to indicate a trial can run; it does not trigger the trial.
+No API keys or raw query strings are stored in metrics. Unknown paths share one
+unmatched bucket. Counters are bounded aggregates, reset on restart, and describe
+this gateway process only.
+
+Try an unauthorized request, a cache HIT, the seven-request flood, and the outage
+demo while keeping the page open. Watch the related counters and circuit state.
+Metrics JSON is available at http://127.0.0.1:3001/api/metrics. This local teaching
+monitor has no authentication; protect it with administrator authentication and
+network access controls before any deployment beyond loopback.
 
