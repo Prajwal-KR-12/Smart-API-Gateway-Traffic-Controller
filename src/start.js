@@ -7,10 +7,15 @@ const products = createSampleApi('products', [
 const orders = createSampleApi('orders', [
   { id: 101, productId: 1, quantity: 2 },
 ]);
-const gateway = createGateway([
-  { path: '/products', target: 'http://127.0.0.1:4001' },
-  { path: '/orders', target: 'http://127.0.0.1:4002' },
+// Demo credentials for local learning only. Use secret configuration before deployment.
+const apiKeys = new Map([
+  ['student-key-a', 'client-a'],
+  ['student-key-b', 'client-b'],
 ]);
+const gateway = createGateway([
+  { path: '/products', target: 'http://127.0.0.1:4001', cacheTtlMs: 5000 },
+  { path: '/orders', target: 'http://127.0.0.1:4002' },
+], apiKeys, { limit: 5, windowMs: 10_000 });
 
 const servers = [[products, 4001], [orders, 4002], [gateway, 3000]];
 for (const [server, port] of servers) {
